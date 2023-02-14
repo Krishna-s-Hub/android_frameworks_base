@@ -206,4 +206,7 @@
          lining, touches the screen. The device goes to sleep if that happens on the lock
          screen. 0 if there is none. -->
     <integer name="config_pocketLargeAreaTouchSensorType">0</integer>
+
+    <!-- Whether to use Richtap vibration -->
+    <bool name="config_usesRichtapVibration">false</bool>
 </resources>
