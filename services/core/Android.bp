@@ -400,6 +400,7 @@ java_library_static {
         "android.openxr.flags-aconfig-java",
         "vendor.aospa.biometrics.face",
         "vendor.aac.hardware.richtap.vibrator-V2-java",
+        "vendor.oplus.hardware.oplusvibrator-V2-java",
     ],
     javac_shard_size: 50,
     javacflags: [
