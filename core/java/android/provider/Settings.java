@@ -7630,6 +7630,15 @@ public final class Settings {
             return isCallingPackageAllowedToWriteSettings(context, Process.myUid(),
                     context.getOpPackageName(), false);
         }
+
+        /**
+         * Whether allowing pocket service to register sensors and dispatch informations.
+         *   0 = disabled
+         *   1 = enabled
+         */
+        @Hide
+        @Readable
+        public static final String POCKET_JUDGE = "pocket_judge";
     }
 
     /**
@@ -22445,7 +22454,8 @@ public final class Settings {
             @Hide
             @Readable
             public static final String WEAR_SATELLITE_MODE_ENABLED = "wear_satellite_mode_enabled";
-        }
+
+                    }
     }
 
     /**
