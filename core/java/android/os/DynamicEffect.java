@@ -18,6 +18,7 @@
 package android.os;
 
 import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.os.vibrator.Flags;
@@ -30,8 +31,8 @@ import java.util.List;
  * A DynamicEffect describes a haptic effect to be performed by a {@link Vibrator}.
  * <p>
  * This class allows creating vibration effects from JSON patterns.
- * @hide
  */
+@Hide
 public final class DynamicEffect extends VibrationEffect implements Parcelable {
     public static final boolean DEBUG = true;
     public static final @NonNull Parcelable.Creator<DynamicEffect> CREATOR =
@@ -56,8 +57,8 @@ public final class DynamicEffect extends VibrationEffect implements Parcelable {
      * Creates a DynamicEffect from a Parcel.
      *
      * @param in The Parcel to read from
-     * @hide
      */
+    @Hide
     public DynamicEffect(@NonNull Parcel in) {
         // The current implementation doesn't read anything from the parcel
         // This constructor is kept for compatibility
@@ -109,9 +110,7 @@ public final class DynamicEffect extends VibrationEffect implements Parcelable {
         return null;
     }
 
-    /**
-     * @hide
-     */
+    @Hide
     @Override
     public boolean areVibrationFeaturesSupported(@NonNull VibratorInfo vibratorInfo) {
         return false;
@@ -130,8 +129,8 @@ public final class DynamicEffect extends VibrationEffect implements Parcelable {
      *
      * @param defaultAmplitude The default amplitude
      * @return This effect instance
-     * @hide
      */
+    @Hide
     public DynamicEffect resolve(int defaultAmplitude) {
         return this;
     }
@@ -141,8 +140,8 @@ public final class DynamicEffect extends VibrationEffect implements Parcelable {
      *
      * @param scaleFactor The scale factor
      * @return This effect instance
-     * @hide
      */
+    @Hide
     public DynamicEffect scale(float scaleFactor) {
         return this;
     }
@@ -200,17 +199,13 @@ public final class DynamicEffect extends VibrationEffect implements Parcelable {
         out.writeString(mPatternJson);
     }
 
-    /**
-     * @hide
-     */
+    @Hide
     @Override
     public VibrationEffect applyAdaptiveScale(float scaleFactor) {
         return null;
     }
 
-    /**
-     * @hide
-     */
+    @Hide
     @Override
     public VibrationEffect applyEffectStrength(int effectStrength) {
         return null;

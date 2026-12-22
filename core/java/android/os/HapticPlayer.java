@@ -17,6 +17,7 @@
 
 package android.os;
 
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.annotation.SuppressLint;
@@ -35,8 +36,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Class for playing dynamic haptic effects using RichTap vibration technology.
- * @hide
  */
+@Hide
 @SuppressLint("NotCloseable")
 public class HapticPlayer {
     public static final int FORMAT_VERSION = 2;

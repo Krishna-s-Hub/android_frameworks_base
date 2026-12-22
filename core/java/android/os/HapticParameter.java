@@ -18,6 +18,7 @@
 package android.os;
 
 import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.os.vibrator.Flags;
 import android.util.Log;
@@ -28,9 +29,8 @@ import java.util.Objects;
 
 /**
  * Implementation of a haptic parameter vibration effect.
- *
- * @hide
  */
+@Hide
 public final class HapticParameter extends VibrationEffect implements Parcelable {
     public static final @NonNull Parcelable.Creator<HapticParameter> CREATOR =
             new Parcelable.Creator<>() {
@@ -54,8 +54,8 @@ public final class HapticParameter extends VibrationEffect implements Parcelable
      * Creates a HapticParameter effect from a Parcel.
      *
      * @param in The Parcel to read from
-     * @hide
      */
+    @Hide
     public HapticParameter(@NonNull Parcel in) {
         mParam = in.createIntArray();
         mLength = in.readInt();

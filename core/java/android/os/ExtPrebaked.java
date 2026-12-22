@@ -18,6 +18,7 @@
 package android.os;
 
 import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.os.vibrator.Flags;
 
@@ -25,9 +26,8 @@ import java.util.List;
 
 /**
  * Implementation of an extended pre-baked vibration effect.
- *
- * @hide
  */
+@Hide
 public final class ExtPrebaked extends VibrationEffect implements Parcelable {
     public static final @NonNull Parcelable.Creator<ExtPrebaked> CREATOR =
             new Parcelable.Creator<>() {
@@ -50,8 +50,8 @@ public final class ExtPrebaked extends VibrationEffect implements Parcelable {
      * Creates an ExtPrebaked effect from a Parcel.
      *
      * @param in The Parcel to read from
-     * @hide
      */
+    @Hide
     public ExtPrebaked(@NonNull Parcel in) {
         this(in.readInt(), in.readInt());
     }
