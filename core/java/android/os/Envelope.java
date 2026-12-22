@@ -18,6 +18,7 @@
 package android.os;
 
 import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.os.vibrator.Flags;
 
@@ -26,9 +27,8 @@ import java.util.List;
 
 /**
  * Implementation of an envelope vibration effect.
- *
- * @hide
  */
+@Hide
 public final class Envelope extends VibrationEffect implements Parcelable {
     public static final @NonNull Parcelable.Creator<android.os.Envelope> CREATOR =
             new Parcelable.Creator<>() {
@@ -54,8 +54,8 @@ public final class Envelope extends VibrationEffect implements Parcelable {
      * Creates an Envelope effect from a Parcel.
      *
      * @param in The Parcel to read from
-     * @hide
      */
+    @Hide
     public Envelope(@NonNull Parcel in) {
         this(in.createIntArray(), in.createIntArray(), in.createIntArray(),
                 in.readInt() == 1, in.readInt());

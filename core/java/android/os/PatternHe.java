@@ -18,6 +18,7 @@
 package android.os;
 
 import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.os.vibrator.Flags;
 
@@ -25,9 +26,8 @@ import java.util.List;
 
 /**
  * Implementation of a pattern HE vibration effect.
- *
- * @hide
  */
+@Hide
 public final class PatternHe extends VibrationEffect implements Parcelable {
     public static final @NonNull Parcelable.Creator<PatternHe> CREATOR =
             new Parcelable.Creator<>() {
@@ -55,8 +55,8 @@ public final class PatternHe extends VibrationEffect implements Parcelable {
      * Creates a PatternHe effect from a Parcel.
      *
      * @param in The Parcel to read from
-     * @hide
      */
+    @Hide
     public PatternHe(@NonNull Parcel in) {
         mPatternInfo = in.createIntArray();
         mLooper = in.readInt();
