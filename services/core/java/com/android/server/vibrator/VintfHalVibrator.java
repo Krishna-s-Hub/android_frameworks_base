@@ -23,6 +23,7 @@ import static android.os.VibrationEffect.effectStrengthToString;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.hardware.vibrator.CompositeEffect;
+import android.hardware.vibrator.CompositePrimitive;
 import android.hardware.vibrator.CompositePwleV2;
 import android.hardware.vibrator.FrequencyAccelerationMapEntry;
 import android.hardware.vibrator.IVibrator;
@@ -37,13 +38,16 @@ import android.os.IVibratorStateListener;
 import android.os.RemoteCallbackList;
 import android.os.RemoteException;
 import android.os.ServiceManager;
+import android.os.SystemClock;
 import android.os.Trace;
+import android.os.VibrationAttributes;
 import android.os.VibrationEffect;
 import android.os.VibratorInfo;
 import android.os.vibrator.PrebakedSegment;
 import android.os.vibrator.PrimitiveSegment;
 import android.os.vibrator.PwlePoint;
 import android.util.IndentingPrintWriter;
+import android.util.IntArray;
 import android.util.Slog;
 
 import com.android.internal.annotations.GuardedBy;
@@ -116,6 +120,11 @@ class VintfHalVibrator {
         private static final String TAG = "DefaultHalVibrator";
 
         private final Object mLock = new Object();
+        @GuardedBy("mLock")
+        private Object mCompositionToken = new Object();
+        @GuardedBy("mLock")
+        private boolean mPlayingLivetapWaveform;
+        private volatile long mShortHapticEndTime;
         private final int mVibratorId;
         private final VintfSupplier<IVibrator> mHalSupplier;
         private final Handler mHandler;
@@ -130,8 +139,14 @@ class VintfHalVibrator {
         // Vibrator state variables that are updated from synchronized blocks but can be read
         // anytime for a snippet of the current known vibrator state/info.
         private volatile VibratorInfo mVibratorInfo;
+        private volatile boolean mHalSupportsAmplitudeControl;
         private volatile State mCurrentState;
         private volatile float mCurrentAmplitude;
+
+        @Nullable
+        private final LiveTapVibratorService mLiveTapService;
+        @Nullable
+        private final LiveTapWaveforms mLiveTapWaveforms;
 
         DefaultHalVibrator(int vibratorId, VintfSupplier<IVibrator> supplier, Handler handler,
                 HalNativeHandler nativeHandler) {
@@ -142,6 +157,8 @@ class VintfHalVibrator {
             mVibratorInfo = new VibratorInfo.Builder(vibratorId).build();
             mCurrentState = State.IDLE;
             mCurrentAmplitude = 0;
+            mLiveTapWaveforms = LiveTapWaveforms.getInstance();
+            mLiveTapService = mLiveTapWaveforms != null ? new LiveTapVibratorService() : null;
         }
 
         @Override
@@ -161,6 +178,9 @@ class VintfHalVibrator {
                 }
                 VintfUtils.runNoThrow(mHalSupplier,
                         IVibrator::off, e -> logError("Error turning vibrator off", e));
+                if (mLiveTapService != null) {
+                    mLiveTapService.stopWaveform();
+                }
             } finally {
                 Trace.traceEnd(TRACE_TAG_VIBRATOR);
             }
@@ -286,7 +306,16 @@ class VintfHalVibrator {
             Trace.traceBegin(TRACE_TAG_VIBRATOR, "HalVibrator.setAmplitude");
             try {
                 synchronized (mLock) {
-                    if (!mVibratorInfo.hasCapability(IVibrator.CAP_AMPLITUDE_CONTROL)) {
+                    if (mLiveTapService != null && mLiveTapWaveforms != null
+                            && mCurrentState == State.VIBRATING
+                            && !mPlayingLivetapWaveform
+                            && amplitude > 0f
+                            && mLiveTapService.setMotorLevel(
+                                    LiveTapWaveforms.motorLevel(amplitude))) {
+                        mCurrentAmplitude = amplitude;
+                        return true;
+                    }
+                    if (!mHalSupportsAmplitudeControl) {
                         return false;
                     }
                     boolean result = VintfUtils.runNoThrow(mHalSupplier,
@@ -307,6 +336,7 @@ class VintfHalVibrator {
             Trace.traceBegin(TRACE_TAG_VIBRATOR, "HalVibrator.onMillis");
             try {
                 synchronized (mLock) {
+                    stopLivetap();
                     int result;
                     if (mVibratorInfo.hasCapability(IVibrator.CAP_ON_CALLBACK)) {
                         // Delegate vibrate with callback to native, to avoid creating a new
@@ -333,6 +363,37 @@ class VintfHalVibrator {
             } finally {
                 Trace.traceEnd(TRACE_TAG_VIBRATOR);
             }
+        }
+
+        @Override
+        public long onShortHaptic(long milliseconds, float amplitude, int usage) {
+            synchronized (mLock) {
+                if (mLiveTapService == null || mLiveTapWaveforms == null
+                        || milliseconds <= 0
+                        || milliseconds > LiveTapWaveforms.MAX_SHORT_DURATION_MS
+                        || amplitude <= 0) {
+                    return 0;
+                }
+                stopLivetap();
+                boolean keyboard = usage == VibrationAttributes.USAGE_IME_FEEDBACK;
+                int intensity = LiveTapWaveforms.motorLevel(amplitude);
+                int duration = playLivetapWaveform(
+                        LiveTapWaveforms.fromDuration(milliseconds, keyboard), intensity);
+                if (duration == 0 && keyboard) {
+                    duration = playLivetapWaveform(
+                            LiveTapWaveforms.fromDuration(milliseconds, false), intensity);
+                }
+                if (duration > 0) {
+                    scheduleLivetapFinish(duration, /* singleWaveform= */ true,
+                            /* standalone= */ true, null);
+                }
+                return duration;
+            }
+        }
+
+        @Override
+        public long getShortHapticEndTime() {
+            return mShortHapticEndTime;
         }
 
         @Override
@@ -365,9 +426,23 @@ class VintfHalVibrator {
 
         @Override
         public long on(long vibrationId, long stepId, PrebakedSegment prebaked) {
+            return onPrebaked(vibrationId, stepId, prebaked, VibrationAttributes.USAGE_UNKNOWN,
+                    /* standalone= */ false);
+        }
+
+        @Override
+        public long onPrebaked(long vibrationId, long stepId, PrebakedSegment prebaked,
+                int usage, boolean standalone) {
             Trace.traceBegin(TRACE_TAG_VIBRATOR, "HalVibrator.onPrebaked");
             try {
                 synchronized (mLock) {
+                    if (mLiveTapWaveforms != null && mLiveTapService != null) {
+                        long duration = performLivetapPrebaked(vibrationId, stepId,
+                                prebaked, usage, standalone);
+                        if (duration > 0) {
+                            return duration;
+                        }
+                    }
                     int result;
                     if (mVibratorInfo.hasCapability(IVibrator.CAP_PERFORM_CALLBACK)) {
                         // Delegate vibrate with callback to native, to avoid creating a new
@@ -401,9 +476,20 @@ class VintfHalVibrator {
 
         @Override
         public long on(long vibrationId, long stepId, PrimitiveSegment[] primitives) {
+            return onPrimitives(vibrationId, stepId, primitives, /* standalone= */ false);
+        }
+
+        @Override
+        public long onPrimitives(long vibrationId, long stepId, PrimitiveSegment[] primitives,
+                boolean standalone) {
             Trace.traceBegin(TRACE_TAG_VIBRATOR, "HalVibrator.onPrimitives");
             try {
                 synchronized (mLock) {
+                    if (mLiveTapService != null && mLiveTapWaveforms != null
+                            && primitives != null && primitives.length > 0) {
+                        return performLivetapPrimitives(vibrationId, stepId, primitives,
+                                standalone);
+                    }
                     if (!mVibratorInfo.hasCapability(IVibrator.CAP_COMPOSE_EFFECTS)) {
                         return 0;
                     }
@@ -474,7 +560,7 @@ class VintfHalVibrator {
             Trace.traceBegin(TRACE_TAG_VIBRATOR, "HalVibrator.off");
             try {
                 synchronized (mLock) {
-                    boolean result = VintfUtils.runNoThrow(mHalSupplier,
+                    boolean result = stopLivetap() || VintfUtils.runNoThrow(mHalSupplier,
                             IVibrator::off, e -> logError("Error turning off vibrator", e));
                     updateStateAndNotifyListenersLocked(State.IDLE);
                     return result;
@@ -581,9 +667,37 @@ class VintfHalVibrator {
             VibratorInfo.Builder builder = new VibratorInfo.Builder(vibratorId);
             int capabilities = getValueOrDefault(IVibrator::getCapabilities, 0,
                     "Error loading capabilities");
+            // LiveTap can change VMAX during timed playback independently of IVibrator.
+            mHalSupportsAmplitudeControl = (capabilities & IVibrator.CAP_AMPLITUDE_CONTROL) != 0;
+            if (mLiveTapWaveforms != null) {
+                capabilities |= IVibrator.CAP_COMPOSE_EFFECTS;
+                if (mLiveTapService != null && mLiveTapService.hasMotorControl()) {
+                    capabilities |= IVibrator.CAP_AMPLITUDE_CONTROL;
+                }
+            }
             builder.setCapabilities(capabilities);
-            getValue(IVibrator::getSupportedEffects, builder::setSupportedEffects,
-                    "Error loading supported effects");
+            if (mLiveTapWaveforms != null) {
+                int[] halSupported = getValueOrDefault(IVibrator::getSupportedEffects, new int[0],
+                        "Error loading supported effects");
+                IntArray allEffects = new IntArray(
+                        (halSupported != null ? halSupported.length : 0)
+                                + LiveTapWaveforms.SUPPORTED_EFFECTS.length);
+                if (halSupported != null) {
+                    for (int e : halSupported) {
+                        allEffects.add(e);
+                    }
+                }
+                for (int e : LiveTapWaveforms.SUPPORTED_EFFECTS) {
+                    if (allEffects.indexOf(e) < 0
+                            && mLiveTapWaveforms.get(LiveTapWaveforms.fromPrebaked(e)) != null) {
+                        allEffects.add(e);
+                    }
+                }
+                builder.setSupportedEffects(allEffects.toArray());
+            } else {
+                getValue(IVibrator::getSupportedEffects, builder::setSupportedEffects,
+                        "Error loading supported effects");
+            }
             if ((capabilities & IVibrator.CAP_GET_Q_FACTOR) != 0) {
                 getValue(IVibrator::getQFactor, builder::setQFactor, "Error loading q-factor");
             }
@@ -608,6 +722,19 @@ class VintfHalVibrator {
         }
 
         private void loadInfoForPrimitives(VibratorInfo.Builder builder, int capabilities) {
+            if (mLiveTapWaveforms != null) {
+                builder.setCompositionSizeMax(32);
+                builder.setPrimitiveDelayMax(5000);
+                builder.setSupportedPrimitive(CompositePrimitive.NOOP, 0);
+                for (int primitive : new int[] {CompositePrimitive.CLICK, CompositePrimitive.THUD,
+                        CompositePrimitive.LIGHT_TICK, CompositePrimitive.LOW_TICK}) {
+                    int duration = getLivetapPrimitiveDuration(primitive);
+                    if (duration > 0) {
+                        builder.setSupportedPrimitive(primitive, duration);
+                    }
+                }
+                return;
+            }
             if ((capabilities & IVibrator.CAP_COMPOSE_EFFECTS) == 0) {
                 return;
             }
@@ -696,6 +823,148 @@ class VintfHalVibrator {
                 String errorMessage) {
             return VintfUtils.getOrDefault(mHalSupplier, getter, defaultValue,
                     e -> logError(errorMessage, e));
+        }
+
+        @GuardedBy("mLock")
+        private int playLivetapWaveform(int effectId, int intensity) {
+            return playLivetapWaveform(mLiveTapWaveforms.get(effectId), intensity);
+        }
+
+        @GuardedBy("mLock")
+        private int playLivetapWaveform(@Nullable LiveTapWaveforms.Waveform waveform,
+                int intensity) {
+            if (waveform != null && mLiveTapService.playWaveform(waveform, intensity)) {
+                mPlayingLivetapWaveform = true;
+                return waveform.durationMs();
+            }
+            return 0;
+        }
+
+        @GuardedBy("mLock")
+        private long performLivetapPrebaked(long vibrationId, long stepId,
+                PrebakedSegment prebaked, int usage, boolean standalone) {
+            int strength = prebaked.getEffectStrength();
+            var waveform = mLiveTapWaveforms.getPrebaked(prebaked.getEffectId(), usage);
+            if (waveform == null) {
+                return 0;
+            }
+            int intensity = LiveTapWaveforms.prebakedMotorLevel(strength, usage);
+            stopLivetap();
+            long duration = playLivetapWaveform(waveform, intensity);
+            if (duration > 0) {
+                scheduleLivetapFinish(duration, /* singleWaveform= */ true, standalone,
+                        newVibrationCallback(vibrationId, stepId));
+            }
+            return duration;
+        }
+
+        @GuardedBy("mLock")
+        private long performLivetapPrimitives(long vibrationId, long stepId,
+                PrimitiveSegment[] primitives, boolean standalone) {
+            for (PrimitiveSegment primitive : primitives) {
+                int primitiveId = primitive.getPrimitiveId();
+                if (primitiveId != CompositePrimitive.NOOP
+                        && getLivetapPrimitiveDuration(primitiveId) == 0) {
+                    return 0;
+                }
+            }
+
+            stopLivetap();
+            long currentOffsetMs = 0;
+            for (PrimitiveSegment primitive : primitives) {
+                if (currentOffsetMs > 0 && primitive.getDelay() > 0) {
+                    postLivetap(this::stopLivetapWaveform, currentOffsetMs);
+                }
+                currentOffsetMs += primitive.getDelay();
+                int primitiveId = primitive.getPrimitiveId();
+                if (primitiveId != CompositePrimitive.NOOP) {
+                    if (currentOffsetMs > 0) {
+                        postLivetap(() -> playLivetapPrimitive(primitive), currentOffsetMs);
+                    } else if (!playLivetapPrimitive(primitive)) {
+                        return 0;
+                    }
+                }
+                currentOffsetMs += getLivetapPrimitiveDuration(primitiveId);
+            }
+            if (currentOffsetMs > 0) {
+                boolean singleWaveform = primitives.length == 1 && primitives[0].getDelay() == 0;
+                scheduleLivetapFinish(currentOffsetMs, singleWaveform, standalone,
+                        newVibrationCallback(vibrationId, stepId));
+            }
+            return currentOffsetMs;
+        }
+
+        private int getLivetapPrimitiveDuration(int primitiveId) {
+            var waveform = mLiveTapWaveforms.getPrimitiveWaveform(primitiveId);
+            return waveform == null ? 0 : waveform.durationMs();
+        }
+
+        @GuardedBy("mLock")
+        private boolean playLivetapPrimitive(PrimitiveSegment primitive) {
+            int primitiveId = primitive.getPrimitiveId();
+            return playLivetapWaveform(mLiveTapWaveforms.getPrimitiveWaveform(primitiveId),
+                    LiveTapWaveforms.primitiveMotorLevel(primitive.getScale())) > 0;
+        }
+
+        @GuardedBy("mLock")
+        private void postLivetap(Runnable playback, long delay) {
+            Object token = mCompositionToken;
+            mHandler.postDelayed(() -> {
+                synchronized (mLock) {
+                    if (token == mCompositionToken) {
+                        playback.run();
+                    }
+                }
+            }, token, delay);
+        }
+
+        @GuardedBy("mLock")
+        private void scheduleLivetapFinish(long duration, boolean singleWaveform,
+                boolean standalone, @Nullable Runnable callback) {
+            long endTime = SystemClock.uptimeMillis() + duration;
+            if (singleWaveform && duration <= LiveTapWaveforms.MAX_FINISH_ON_CANCEL_MS) {
+                mShortHapticEndTime = endTime;
+                if (standalone) {
+                    // CompleteEffectVibratorStep owns the stop. A handler callback would race
+                    // it and issue a second off command before the next pulse can start.
+                    updateStateAndNotifyListenersLocked(State.VIBRATING);
+                    return;
+                }
+            }
+            Object token = mCompositionToken;
+            mHandler.postAtTime(() -> {
+                synchronized (mLock) {
+                    if (token != mCompositionToken) {
+                        return;
+                    }
+                    stopLivetapWaveform();
+                    updateStateAndNotifyListenersLocked(State.IDLE);
+                }
+                if (callback != null) {
+                    callback.run();
+                }
+            }, token, endTime);
+            updateStateAndNotifyListenersLocked(State.VIBRATING);
+        }
+
+        @GuardedBy("mLock")
+        private boolean stopLivetap() {
+            if (mLiveTapService != null && mLiveTapWaveforms != null) {
+                mHandler.removeCallbacksAndMessages(mCompositionToken);
+                mCompositionToken = new Object();
+                return stopLivetapWaveform();
+            }
+            return false;
+        }
+
+        @GuardedBy("mLock")
+        private boolean stopLivetapWaveform() {
+            mShortHapticEndTime = 0;
+            if (mPlayingLivetapWaveform) {
+                mPlayingLivetapWaveform = false;
+                return mLiveTapService != null && mLiveTapService.stopWaveform();
+            }
+            return false;
         }
 
         private void logError(String message, Throwable error) {

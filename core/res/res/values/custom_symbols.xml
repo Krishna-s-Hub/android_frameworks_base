@@ -190,4 +190,7 @@
     <java-symbol type="string" name="config_secondaryLightSensorType" id="0x0104f003" />
     <java-symbol type="integer" name="config_secondaryLightSensorPosition" id="0x010ef000" />
     <java-symbol type="array" name="config_secondaryLightSensorStrategy" id="0x0107f005" />
+
+    <!-- Whether to use LiveTap vibration -->
+    <java-symbol type="bool" name="config_usesLivetapVibration" />
 </resources>

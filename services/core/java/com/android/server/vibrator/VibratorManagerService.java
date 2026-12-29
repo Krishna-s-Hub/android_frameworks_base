@@ -63,6 +63,7 @@ import android.os.ShellCallback;
 import android.os.ShellCommand;
 import android.os.SystemClock;
 import android.os.Trace;
+import android.os.UserHandle;
 import android.os.VibrationAttributes;
 import android.os.VibrationEffect;
 import android.os.VibratorInfo;
@@ -90,6 +91,7 @@ import android.util.Slog;
 import android.util.SparseArray;
 import android.util.proto.ProtoOutputStream;
 import android.view.HapticFeedbackConstants;
+import android.view.inputmethod.InputMethodInfo;
 
 import com.android.internal.annotations.GuardedBy;
 import com.android.internal.annotations.VisibleForTesting;
@@ -97,6 +99,7 @@ import com.android.internal.app.IBatteryStats;
 import com.android.internal.util.DumpUtils;
 import com.android.server.LocalServices;
 import com.android.server.SystemService;
+import com.android.server.inputmethod.InputMethodManagerInternal;
 import com.android.server.pm.BackgroundUserSoundNotifier;
 import com.android.server.pm.UserManagerInternal;
 import com.android.server.vibrator.VibrationSession.CallerInfo;
@@ -648,6 +651,12 @@ public class VibratorManagerService extends IVibratorManagerService.Stub {
                     "performHapticFeedbackWithEffect; vibration absent for constant " + constant);
             return null;
         }
+        // An IME may send a keyboard constant without the private input-method flag.
+        if ((constant == HapticFeedbackConstants.KEYBOARD_TAP
+                || constant == HapticFeedbackConstants.KEYBOARD_RELEASE)
+                && LiveTapWaveforms.getInstance() != null) {
+            attrs = getLiveTapKeyboardAttributes(uid, opPkg, attrs);
+        }
         CombinedVibration vib = CombinedVibration.createDefault(effect);
         VibratorFrameworkStatsLogger.logPerformHapticsFeedbackIfKeyboard(uid, constant);
         return vibrateWithoutPermissionCheck(uid, deviceId, opPkg, vib, attrs, reason, token);
@@ -663,10 +672,58 @@ public class VibratorManagerService extends IVibratorManagerService.Stub {
     HalVibration vibrateWithPermissionCheck(int uid, int deviceId, String opPkg,
             @NonNull CombinedVibration effect, @Nullable VibrationAttributes attrs,
             String reason, IBinder token) {
-        attrs = fixupVibrationAttributes(attrs, effect);
         mContext.enforceCallingOrSelfPermission(
                 android.Manifest.permission.VIBRATE, "vibrate");
+        attrs = fixupVibrationAttributes(attrs, effect);
+        if (LiveTapWaveforms.getInstance() != null && isLiveTapKeyboardEffect(effect)) {
+            attrs = getLiveTapKeyboardAttributes(uid, opPkg, attrs);
+        }
         return vibrateInternal(uid, deviceId, opPkg, effect, attrs, reason, token);
+    }
+
+    private static boolean isLiveTapKeyboardEffect(CombinedVibration vibration) {
+        if (!(vibration instanceof CombinedVibration.Mono mono)
+                || !(mono.getEffect() instanceof VibrationEffect.Composed effect)) {
+            return false;
+        }
+        List<VibrationEffectSegment> segments = effect.getSegments();
+        if (effect.getRepeatIndex() < 0 && segments.size() == 1
+                && segments.get(0) instanceof PrebakedSegment prebaked) {
+            int id = prebaked.getEffectId();
+            return id == VibrationEffect.EFFECT_CLICK
+                    || id == VibrationEffect.EFFECT_TICK
+                    || id == VibrationEffect.EFFECT_HEAVY_CLICK;
+        }
+        return LiveTapWaveforms.isShortPulse(effect);
+    }
+
+    private static VibrationAttributes getLiveTapKeyboardAttributes(int uid,
+            @Nullable String packageName, @Nullable VibrationAttributes attrs) {
+        if (attrs == null || packageName == null
+                || (attrs.getUsage() != USAGE_UNKNOWN
+                        && attrs.getUsage() != VibrationAttributes.USAGE_TOUCH)) {
+            return attrs;
+        }
+        InputMethodManagerInternal imm = InputMethodManagerInternal.get();
+        if (imm == null) {
+            return attrs;
+        }
+        List<InputMethodInfo> enabledImes =
+                imm.getEnabledInputMethodListAsUser(UserHandle.getUserId(uid));
+        if (enabledImes == null) {
+            return attrs;
+        }
+        for (InputMethodInfo ime : enabledImes) {
+            if (ime != null && packageName.equals(ime.getPackageName())
+                    && ime.getServiceInfo() != null
+                    && ime.getServiceInfo().applicationInfo != null
+                    && ime.getServiceInfo().applicationInfo.uid == uid) {
+                return new VibrationAttributes.Builder(attrs)
+                        .setUsage(VibrationAttributes.USAGE_IME_FEEDBACK)
+                        .build();
+            }
+        }
+        return attrs;
     }
 
     HalVibration vibrateWithoutPermissionCheck(int uid, int deviceId, String opPkg,

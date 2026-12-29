@@ -206,4 +206,8 @@
          lining, touches the screen. The device goes to sleep if that happens on the lock
          screen. 0 if there is none. -->
     <integer name="config_pocketLargeAreaTouchSensorType">0</integer>
+
+    <!-- Whether to use LiveTap vibration.
+         Devices with SI haptic motors (e.g. OnePlus) should set this to true. -->
+    <bool name="config_usesLivetapVibration">false</bool>
 </resources>

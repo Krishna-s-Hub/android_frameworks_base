@@ -148,7 +148,8 @@ final class ComposePresetsVibratorStep extends AbstractComposedVibratorStep {
 
             int stepId = conductor.nextVibratorCallbackStepId(getVibratorId());
             PrimitiveSegment[] primitivesArray = primitives.toArray(new PrimitiveSegment[0]);
-            long vibratorOnResult = vibrator.on(getVibration().id, stepId, primitivesArray);
+            long vibratorOnResult = vibrator.onPrimitives(getVibration().id, stepId,
+                    primitivesArray, isStandalonePulse());
             handleVibratorOnResult(vibratorOnResult);
             getVibration().stats.reportComposePrimitives(vibratorOnResult, primitivesArray);
             return vibratorOnNextSteps(primitives.size());
